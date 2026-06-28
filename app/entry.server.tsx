@@ -2,6 +2,14 @@ import { isbot } from "isbot";
 import type { EntryContext } from "react-router";
 import { ServerRouter } from "react-router";
 import { renderToReadableStream } from "react-dom/server";
+import { validateEncryptionKey } from "~/settings/server";
+
+// Fail fast at startup on a missing/incorrect SETTINGS_ENC_KEY before it can
+// cause silent data loss. Runs once when the server module is first loaded.
+void validateEncryptionKey().catch((err: unknown) => {
+  console.error(err instanceof Error ? err.message : err);
+  process.exit(1);
+});
 
 export default async function handleRequest(
   request: Request,

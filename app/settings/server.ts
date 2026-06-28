@@ -1,7 +1,7 @@
 import { db } from "~/models/database";
 import { settings as settingsTable } from "~/models/schema";
-import { SETTINGS, getDef, type SettingId, type SettingValue } from "./registry";
-import { encrypt, decrypt } from "./crypto";
+import { FLAT_SETTINGS, SETUP_LEAVES, getDef, type SettingId, type SettingValue } from "./registry";
+import { encrypt, decrypt, getEncryptionKey } from "./crypto";
 
 let cache: Map<string, unknown> | null = null;
 let loading: Promise<void> | null = null;
@@ -21,28 +21,35 @@ export function invalidateSettings() {
   cache = null;
 }
 
-export async function getSetting<Id extends SettingId>(id: Id): Promise<SettingValue<Id> | undefined> {
+export async function getSetting<Id extends SettingId>(
+  id: Id,
+): Promise<SettingValue<Id> | undefined> {
   await ensureCache();
   const def = getDef(id);
   const raw = cache!.has(id) ? cache!.get(id) : (def as { default?: unknown }).default;
   const decoded = def.kind === "secret" && typeof raw === "string" ? decrypt(raw) : raw;
   const parsed = def.schema.safeParse(decoded);
-  return (parsed.success ? parsed.data : (def as { default?: unknown }).default) as SettingValue<Id> | undefined;
+  return (parsed.success ? parsed.data : (def as { default?: unknown }).default) as
+    | SettingValue<Id>
+    | undefined;
 }
 
 export async function getAllSettings(): Promise<Record<SettingId, unknown>> {
   await ensureCache();
   return Object.fromEntries(
-    SETTINGS.map((s) => [s.id, cache!.has(s.id) ? cache!.get(s.id) : (s as { default?: unknown }).default]),
+    FLAT_SETTINGS.map(({ id, def }) => [
+      id,
+      cache!.has(id) ? cache!.get(id) : (def as { default?: unknown }).default,
+    ]),
   ) as Record<SettingId, unknown>;
 }
 
 export async function getAllSettingsForUI(): Promise<Record<SettingId, unknown>> {
   const all = await getAllSettings();
   return Object.fromEntries(
-    SETTINGS.map((s) => [
-      s.id,
-      s.kind === "secret" ? { isSet: Boolean(all[s.id]) } : all[s.id],
+    FLAT_SETTINGS.map(({ id, def }) => [
+      id,
+      def.kind === "secret" ? { isSet: Boolean(all[id]) } : all[id],
     ]),
   ) as Record<SettingId, unknown>;
 }
@@ -64,5 +71,44 @@ export async function setSetting<Id extends SettingId>(id: Id, value: unknown) {
 /** Returns true when every setup-required setting has a value stored in the database. */
 export async function isSetupComplete(): Promise<boolean> {
   await ensureCache();
-  return SETTINGS.filter((s) => "setup" in s && s.setup).every((s) => cache!.has(s.id));
+  return SETUP_LEAVES.every(({ id }) => cache!.has(id));
+}
+
+/**
+ * Boot-time guard against encryption-key problems. Asserts the key is present
+ * and well-formed, then verifies it can decrypt an already-stored secret so a
+ * wrong (but valid-length) key is caught before it silently corrupts data.
+ *
+ * A missing/malformed key or a decrypt mismatch throws — the caller should treat
+ * that as fatal. A database outage is tolerated (the decrypt check is skipped),
+ * since that failure mode surfaces elsewhere and shouldn't block startup.
+ */
+export async function validateEncryptionKey(): Promise<void> {
+  // Hard fail: missing or wrong-length key.
+  getEncryptionKey();
+
+  try {
+    await ensureCache();
+  } catch (err) {
+    console.warn(
+      "Could not load settings to verify the encryption key (database unavailable?). Skipping decrypt check.",
+      err,
+    );
+    return;
+  }
+
+  for (const { id, def } of FLAT_SETTINGS) {
+    if (def.kind !== "secret") continue;
+    const raw = cache!.get(id);
+    if (typeof raw !== "string") continue;
+    try {
+      decrypt(raw);
+    } catch {
+      throw new Error(
+        `SETTINGS_ENC_KEY does not match the key used to encrypt stored secret "${id}". ` +
+          "Refusing to start to avoid corrupting data — restore the correct key or re-seed secrets.",
+      );
+    }
+    return; // one successful decrypt confirms the key.
+  }
 }
