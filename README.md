@@ -16,12 +16,12 @@ Copy `.env.example` to `.env` and fill it in:
 - `DATABASE_URL` _[required]_ - connection string for a PostgreSQL database.
 - `SETTINGS_ENC_KEY` _[required]_ - a base64-encoded 32-byte key used to encrypt secret settings (passwords, client secrets) at rest. Generate one with:
 
-  ```sh
-  openssl rand -base64 32
-  ```
+```sh
+openssl rand -base64 32
+```
 
-  > [!IMPORTANT]
-  > Keep this key safe and **never change or lose it** once secrets are stored. The app cannot decrypt your saved secrets without it and will refuse to start if it doesn't match. This is intentional and done to avoid silently corrupting data.
+> [!IMPORTANT]
+> Keep the encryption key safe and **never change or lose it** once secrets are stored. The app cannot decrypt your saved secrets without it and will refuse to start if it doesn't match. This is intentional and done to avoid silently corrupting data.
 
 ### 2. Run it
 
