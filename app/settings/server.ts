@@ -1,36 +1,59 @@
 import { eq } from "drizzle-orm";
-import { db } from "~/models/database";
+import { client, db } from "~/models/database";
 import { settings as settingsTable } from "~/models/schema";
 import { FLAT_SETTINGS, SETUP_LEAVES, getDef, type SettingId, type SettingValue } from "./registry";
 import { encrypt, decrypt, getEncryptionKey } from "./crypto";
 
 let cache: Map<string, unknown> | null = null;
-let cacheLoadedAt = 0;
 let loading: Promise<void> | null = null;
 
 /**
- * How long an in-memory settings cache is trusted before it is reloaded from
- * the database. Writes invalidate the cache immediately within the writing
- * process, but other processes (notably the cron worker, which never writes)
- * have no way to learn about UI edits — the TTL bounds how stale their view can
- * get.
+ * Postgres LISTEN/NOTIFY channel used to invalidate the in-memory cache across
+ * processes. The web server and the cron worker run as separate processes, so a
+ * write in one cannot clear the other's cache in memory. Instead, every write
+ * NOTIFYs this channel and every process LISTENs on it, dropping its cache the
+ * moment settings change — no polling, no staleness window.
  */
-const CACHE_TTL_MS = 30_000;
+const SETTINGS_CHANNEL = "settings_changed";
+let listening = false;
+
+/** Subscribes this process to cross-process invalidation. Best-effort and idempotent. */
+function ensureListener() {
+  if (listening) return;
+  listening = true;
+  client.listen(SETTINGS_CHANNEL, () => invalidateSettings()).catch((err: unknown) => {
+    // Couldn't establish the listener — allow a later read to retry. Until then
+    // this process only sees its own writes, which is still correct for it.
+    listening = false;
+    console.warn("settings: failed to LISTEN for cache invalidation", err);
+  });
+}
 
 async function ensureCache() {
-  if (cache && Date.now() - cacheLoadedAt < CACHE_TTL_MS) return;
+  ensureListener();
+  if (cache) return;
   loading ??= (async () => {
     const rows = await db.select().from(settingsTable);
     cache = new Map(rows.map((r) => [r.id, r.value]));
-    cacheLoadedAt = Date.now();
   })().finally(() => {
     loading = null;
   });
   await loading;
 }
 
+/** Clears this process's cache. Use broadcastInvalidation after a write to clear every process. */
 export function invalidateSettings() {
   cache = null;
+}
+
+/** Clears this process's cache and tells the others (cron worker, etc.) to do the same. */
+async function broadcastInvalidation() {
+  invalidateSettings();
+  try {
+    await client.notify(SETTINGS_CHANNEL, "");
+  } catch (err) {
+    console.warn("settings: failed to NOTIFY cache invalidation", err);
+  }
 }
 
 export async function getSetting<Id extends SettingId>(
@@ -74,7 +97,7 @@ export async function setSetting<Id extends SettingId>(id: Id, value: unknown) {
   // remove any existing row instead and let reads fall back to the default.
   if (parsed === undefined || parsed === null) {
     await db.delete(settingsTable).where(eq(settingsTable.id, id));
-    invalidateSettings();
+    await broadcastInvalidation();
     return;
   }
   const toStore = def.kind === "secret" ? encrypt(parsed as string) : parsed;
@@ -85,7 +108,7 @@ export async function setSetting<Id extends SettingId>(id: Id, value: unknown) {
       target: settingsTable.id,
       set: { value: toStore as string, updatedAt: new Date() },
     });
-  invalidateSettings();
+  await broadcastInvalidation();
 }
 
 /** Returns true when every setup-required setting has a value stored in the database. */
