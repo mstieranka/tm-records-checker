@@ -4,7 +4,7 @@ import { getConfig } from "./config.server";
 import { getTmxMaps } from "./tmxApi";
 import { getPlayerNames } from "./oauthApi";
 import { getRecords } from "./basicApi";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import type { PgDatabase } from "drizzle-orm/pg-core";
 import type { PostgresJsQueryResultHKT } from "drizzle-orm/postgres-js";
 import { sendRecordsNotification } from "./notifier";
@@ -62,25 +62,35 @@ export async function refetchRecords() {
         getConfig().api.userAgent,
       );
       await db.transaction(async (tx) => {
-        await tx
-          .insert(records)
-          .values(
-            apiRecords.map((record) => ({
-              mapId: map.id,
-              playerId: record.accountId,
-              timeMs: record.score,
-              timestamp: now,
-            })),
-          )
-          .onConflictDoUpdate({
-            target: [records.mapId, records.playerId],
-            set: {
-              timeMs: sql`excluded.time_ms`,
-              timestamp: sql`excluded.timestamp`,
-            },
-            where: sql`${records.timeMs} > excluded.time_ms`,
-          });
-        await fetchPlayersWithNoName(tx);
+        // Ensure the players referenced by these records exist before inserting
+        // the records themselves, otherwise the FK constraint rejects the insert.
+        const validPlayerIds = await ensurePlayersExist(
+          apiRecords.map((record) => record.accountId),
+          tx,
+        );
+
+        const rows = apiRecords
+          .filter((record) => validPlayerIds.has(record.accountId))
+          .map((record) => ({
+            mapId: map.id,
+            playerId: record.accountId,
+            timeMs: record.score,
+            timestamp: now,
+          }));
+
+        if (rows.length > 0) {
+          await tx
+            .insert(records)
+            .values(rows)
+            .onConflictDoUpdate({
+              target: [records.mapId, records.playerId],
+              set: {
+                timeMs: sql`excluded.time_ms`,
+                timestamp: sql`excluded.timestamp`,
+              },
+              where: sql`${records.timeMs} > excluded.time_ms`,
+            });
+        }
 
         // set list of updated records to return for this map
         const newRecords = await tx
@@ -109,17 +119,23 @@ export async function refetchRecords() {
   sendRecordsNotification(updatedRecords, getConfig().notifications);
 }
 
-async function fetchPlayersWithNoName(tx?: PgDatabase<PostgresJsQueryResultHKT>) {
-  const accountList = await (tx ?? db)
-    .select({ id: records.playerId })
-    .from(records)
-    .leftJoin(players, eq(records.playerId, players.id))
-    .where(sql`${players.name} IS NULL`);
-  for await (const playerList of getPlayerNames(
-    accountList.flatMap((p) => (p.id === null ? [] : p.id)),
-    getConfig().api.tmOauth,
-  )) {
-    await (tx ?? db)
+async function ensurePlayersExist(
+  accountIds: string[],
+  tx: PgDatabase<PostgresJsQueryResultHKT>,
+): Promise<Set<string>> {
+  const uniqueIds = [...new Set(accountIds)];
+  if (uniqueIds.length === 0) return new Set();
+
+  const existing = await tx
+    .select({ id: players.id })
+    .from(players)
+    .where(inArray(players.id, uniqueIds));
+  const present = new Set(existing.map((p) => p.id));
+
+  const missing = uniqueIds.filter((id) => !present.has(id));
+  for await (const playerList of getPlayerNames(missing, getConfig().api.tmOauth)) {
+    if (playerList.length === 0) continue;
+    await tx
       .insert(players)
       .values(playerList)
       .onConflictDoUpdate({
@@ -128,7 +144,9 @@ async function fetchPlayersWithNoName(tx?: PgDatabase<PostgresJsQueryResultHKT>)
           name: sql`excluded.name`,
         },
       });
+    for (const p of playerList) present.add(p.id);
   }
+  return present;
 }
 
 export async function refetchPlayers() {
