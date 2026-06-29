@@ -62,13 +62,7 @@ function NodeView({
 }) {
   if (isLeaf(node)) {
     return (
-      <FieldRow
-        def={node}
-        meta={meta}
-        id={id}
-        rawValue={values[id]}
-        showSetupBadge={showSetupBadge}
-      />
+      <FieldRow def={node} meta={meta} rawValue={values[id]} showSetupBadge={showSetupBadge} />
     );
   }
 
@@ -100,13 +94,11 @@ function NodeView({
 function FieldRow({
   def,
   meta,
-  id,
   rawValue,
   showSetupBadge,
 }: {
   def: LeafDef;
   meta: AnyField;
-  id: string;
   rawValue: unknown;
   showSetupBadge: boolean;
 }) {
@@ -119,29 +111,20 @@ function FieldRow({
         )}
       </Label>
       <p className="text-xs text-muted-foreground">{def.description}</p>
-      {/* Clearing a secret is only offered on the full Settings page (showSetupBadge),
-          never during first-run setup where the secret is still required. */}
-      <SettingControl def={def} meta={meta} id={id} rawValue={rawValue} allowClear={showSetupBadge} />
+      <SettingControl def={def} meta={meta} rawValue={rawValue} />
       {meta.errors && <p className="text-xs text-destructive">{meta.errors.join(", ")}</p>}
     </div>
   );
 }
 
-/** Form field name carrying the dot-path ids of secrets the user asked to clear. */
-export const CLEAR_SECRET_FIELD = "__clearSecret";
-
 function SettingControl({
   def,
   meta,
-  id,
   rawValue,
-  allowClear,
 }: {
   def: LeafDef;
   meta: AnyField;
-  id: string;
   rawValue: unknown;
-  allowClear: boolean;
 }) {
   switch (def.kind) {
     case "string":
@@ -189,19 +172,11 @@ function SettingControl({
     case "secret": {
       const isSet = Boolean((rawValue as { isSet?: boolean } | null)?.isSet);
       return (
-        <div className="flex flex-col gap-1.5">
-          <Input
-            {...getInputProps(meta, { type: "password" })}
-            placeholder={isSet ? "••••••••" : ""}
-            autoComplete="new-password"
-          />
-          {isSet && allowClear && (
-            <Label className="text-xs font-normal text-muted-foreground">
-              <input type="checkbox" name={CLEAR_SECRET_FIELD} value={id} className="h-3.5 w-3.5" />
-              Clear this secret
-            </Label>
-          )}
-        </div>
+        <Input
+          {...getInputProps(meta, { type: "password" })}
+          placeholder={isSet ? "••••••••" : ""}
+          autoComplete="new-password"
+        />
       );
     }
     case "array":

@@ -19,7 +19,7 @@ import {
   type SettingsFormShape,
 } from "~/settings/registry";
 import { getAllSettingsForUI, setSetting } from "~/settings/server";
-import { SettingsFields, CLEAR_SECRET_FIELD } from "~/settings/fields";
+import { SettingsFields } from "~/settings/fields";
 import { requireUser } from "~/auth/session.server";
 import { PageContainer } from "~/components/PageContainer";
 import { Button } from "~/components/ui/button";
@@ -45,18 +45,10 @@ export async function action({ request }: Route.ActionArgs) {
     return submission.reply();
   }
 
-  const cleared = new Set(fd.getAll(CLEAR_SECRET_FIELD).map(String));
-
   for (const [id, value] of collectSubmission(SETTINGS, submission.value)) {
     // Secrets are write-only in the UI: a blank field means "keep the stored
-    // value", so it is skipped. Clearing one is an explicit opt-in via the
-    // checkbox, which removes the stored value.
-    if (getDef(id).kind === "secret") {
-      if (cleared.has(id)) await setSetting(id, undefined);
-      else if (value === undefined || value === "") continue;
-      else await setSetting(id, value);
-      continue;
-    }
+    // value", so skip it rather than overwriting the secret with nothing.
+    if (getDef(id).kind === "secret" && (value === undefined || value === "")) continue;
     await setSetting(id, value);
   }
 
