@@ -1,16 +1,28 @@
+import { eq } from "drizzle-orm";
 import { db } from "~/models/database";
 import { settings as settingsTable } from "~/models/schema";
 import { FLAT_SETTINGS, SETUP_LEAVES, getDef, type SettingId, type SettingValue } from "./registry";
 import { encrypt, decrypt, getEncryptionKey } from "./crypto";
 
 let cache: Map<string, unknown> | null = null;
+let cacheLoadedAt = 0;
 let loading: Promise<void> | null = null;
 
+/**
+ * How long an in-memory settings cache is trusted before it is reloaded from
+ * the database. Writes invalidate the cache immediately within the writing
+ * process, but other processes (notably the cron worker, which never writes)
+ * have no way to learn about UI edits — the TTL bounds how stale their view can
+ * get.
+ */
+const CACHE_TTL_MS = 30_000;
+
 async function ensureCache() {
-  if (cache) return;
+  if (cache && Date.now() - cacheLoadedAt < CACHE_TTL_MS) return;
   loading ??= (async () => {
     const rows = await db.select().from(settingsTable);
     cache = new Map(rows.map((r) => [r.id, r.value]));
+    cacheLoadedAt = Date.now();
   })().finally(() => {
     loading = null;
   });
@@ -57,6 +69,14 @@ export async function getAllSettingsForUI(): Promise<Record<SettingId, unknown>>
 export async function setSetting<Id extends SettingId>(id: Id, value: unknown) {
   const def = getDef(id);
   const parsed = def.schema.parse(value);
+  // An optional setting that parses to undefined/null means "no value". The
+  // value column is jsonb NOT NULL, so persisting that as a row would fail —
+  // remove any existing row instead and let reads fall back to the default.
+  if (parsed === undefined || parsed === null) {
+    await db.delete(settingsTable).where(eq(settingsTable.id, id));
+    invalidateSettings();
+    return;
+  }
   const toStore = def.kind === "secret" ? encrypt(parsed as string) : parsed;
   await db
     .insert(settingsTable)
@@ -76,8 +96,11 @@ export async function isSetupComplete(): Promise<boolean> {
 
 /**
  * Boot-time guard against encryption-key problems. Asserts the key is present
- * and well-formed, then verifies it can decrypt an already-stored secret so a
+ * and well-formed, then verifies it can decrypt every already-stored secret so a
  * wrong (but valid-length) key is caught before it silently corrupts data.
+ * Checking all secrets — not just the first — catches partial key rotations or
+ * re-seeds that left some secrets encrypted under a different key; otherwise the
+ * mismatch would surface only as an unhandled throw on first read at runtime.
  *
  * A missing/malformed key or a decrypt mismatch throws — the caller should treat
  * that as fatal. A database outage is tolerated (the decrypt check is skipped),
@@ -109,6 +132,5 @@ export async function validateEncryptionKey(): Promise<void> {
           "Refusing to start to avoid corrupting data — restore the correct key or re-seed secrets.",
       );
     }
-    return; // one successful decrypt confirms the key.
   }
 }

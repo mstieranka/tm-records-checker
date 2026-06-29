@@ -7,6 +7,8 @@ services:
       POSTGRES_PASSWORD: tmrecords
     volumes:
       - postgres_data:/var/lib/postgresql
+    networks:
+      - tm-records-checker
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U tmrecords -d tmrecords"]
@@ -21,6 +23,12 @@ services:
     environment:
       - NODE_ENV=production
       - DATABASE_URL=postgres://tmrecords:tmrecords@postgres:5432/tmrecords
+      # Required. AES-256 key for encrypting secret settings at rest. Generate
+      # once with `openssl rand -base64 32`, put it in a `.env` file next to this
+      # compose file (`cp .env.example .env`, then fill it in), and never change
+      # or lose it — the app refuses to start if it can't decrypt stored secrets
+      # with this key.
+      - SETTINGS_ENC_KEY=${SETTINGS_ENC_KEY:?set SETTINGS_ENC_KEY in your .env file}
     volumes:
       - type: bind
         source: ./data/
@@ -31,6 +39,9 @@ services:
       postgres:
         condition: service_healthy
     restart: unless-stopped
+
+networks:
+  tm-records-checker:
 
 volumes:
   postgres_data:

@@ -1,4 +1,6 @@
 import { getInputProps, getTextareaProps, type FieldMetadata } from "@conform-to/react";
+import { Input } from "~/components/ui/input";
+import { Label } from "~/components/ui/label";
 import { Textarea } from "~/components/ui/textarea";
 import { cn } from "~/lib/utils";
 import { isLeaf, LABEL, type LeafDef, type SettingsNode } from "./registry";
@@ -60,7 +62,13 @@ function NodeView({
 }) {
   if (isLeaf(node)) {
     return (
-      <FieldRow def={node} meta={meta} rawValue={values[id]} showSetupBadge={showSetupBadge} />
+      <FieldRow
+        def={node}
+        meta={meta}
+        id={id}
+        rawValue={values[id]}
+        showSetupBadge={showSetupBadge}
+      />
     );
   }
 
@@ -92,50 +100,59 @@ function NodeView({
 function FieldRow({
   def,
   meta,
+  id,
   rawValue,
   showSetupBadge,
 }: {
   def: LeafDef;
   meta: AnyField;
+  id: string;
   rawValue: unknown;
   showSetupBadge: boolean;
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={meta.id} className="text-sm font-medium">
+      <Label htmlFor={meta.id}>
         {def.name}
         {showSetupBadge && def.setup && (
-          <span className="ml-2 text-xs text-muted-foreground font-normal">
-            (required for setup)
-          </span>
+          <span className="text-xs text-muted-foreground font-normal">(required for setup)</span>
         )}
-      </label>
+      </Label>
       <p className="text-xs text-muted-foreground">{def.description}</p>
-      <SettingControl def={def} meta={meta} rawValue={rawValue} />
+      {/* Clearing a secret is only offered on the full Settings page (showSetupBadge),
+          never during first-run setup where the secret is still required. */}
+      <SettingControl def={def} meta={meta} id={id} rawValue={rawValue} allowClear={showSetupBadge} />
       {meta.errors && <p className="text-xs text-destructive">{meta.errors.join(", ")}</p>}
     </div>
   );
 }
 
+/** Form field name carrying the dot-path ids of secrets the user asked to clear. */
+export const CLEAR_SECRET_FIELD = "__clearSecret";
+
 function SettingControl({
   def,
   meta,
+  id,
   rawValue,
+  allowClear,
 }: {
   def: LeafDef;
   meta: AnyField;
+  id: string;
   rawValue: unknown;
+  allowClear: boolean;
 }) {
   switch (def.kind) {
     case "string":
       return def.multiline ? (
         <Textarea {...getTextareaProps(meta)} className="font-mono" />
       ) : (
-        <StyledInput {...getInputProps(meta, { type: "text" })} />
+        <Input {...getInputProps(meta, { type: "text" })} />
       );
     case "number":
       return (
-        <StyledInput
+        <Input
           {...getInputProps(meta, { type: "number" })}
           min={def.min}
           max={def.max}
@@ -172,11 +189,19 @@ function SettingControl({
     case "secret": {
       const isSet = Boolean((rawValue as { isSet?: boolean } | null)?.isSet);
       return (
-        <StyledInput
-          {...getInputProps(meta, { type: "password" })}
-          placeholder={isSet ? "••••••••" : ""}
-          autoComplete="new-password"
-        />
+        <div className="flex flex-col gap-1.5">
+          <Input
+            {...getInputProps(meta, { type: "password" })}
+            placeholder={isSet ? "••••••••" : ""}
+            autoComplete="new-password"
+          />
+          {isSet && allowClear && (
+            <Label className="text-xs font-normal text-muted-foreground">
+              <input type="checkbox" name={CLEAR_SECRET_FIELD} value={id} className="h-3.5 w-3.5" />
+              Clear this secret
+            </Label>
+          )}
+        </div>
       );
     }
     case "array":
@@ -188,18 +213,4 @@ function SettingControl({
         />
       );
   }
-}
-
-function StyledInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
-  return (
-    <input
-      {...props}
-      className={cn(
-        "flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm",
-        "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-        "disabled:cursor-not-allowed disabled:opacity-50",
-        props.className,
-      )}
-    />
-  );
 }
