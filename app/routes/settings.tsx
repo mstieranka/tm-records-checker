@@ -1,19 +1,28 @@
 import { Form, useLoaderData, useNavigation } from "react-router";
-import { useState } from "react";
 import {
-  IconDeviceFloppy,
-  IconEye,
-  IconEyeOff,
-  IconLoader2,
-  IconReload,
-} from "@tabler/icons-react";
+  useForm,
+  getFormProps,
+  type FieldMetadata,
+  type DefaultValue,
+  type Submission,
+} from "@conform-to/react";
+import { parseWithZod } from "@conform-to/zod/v4";
+import { IconDeviceFloppy, IconLoader2 } from "@tabler/icons-react";
+import { toast } from "sonner";
 import type { Route } from "./+types/settings";
-import { getConfig, reloadConfig, saveConfig } from "~/core/config.server";
+import {
+  SETTINGS,
+  settingsFormSchema,
+  buildDefaultValue,
+  collectSubmission,
+  getDef,
+  type SettingsFormShape,
+} from "~/settings/registry";
+import { getAllSettingsForUI, setSetting } from "~/settings/server";
+import { SettingsFields } from "~/settings/fields";
 import { requireUser } from "~/auth/session.server";
 import { PageContainer } from "~/components/PageContainer";
 import { Button } from "~/components/ui/button";
-import { Textarea } from "~/components/ui/textarea";
-import { toast } from "sonner";
 
 export const meta: Route.MetaFunction = () => {
   return [{ title: "Settings | TM Records Checker" }];
@@ -21,104 +30,69 @@ export const meta: Route.MetaFunction = () => {
 
 export async function loader({ request }: Route.LoaderArgs) {
   await requireUser(request);
-  return getConfig();
-}
-
-enum ActionType {
-  Reload = "reload",
-  Save = "save",
+  return {
+    values: await getAllSettingsForUI(),
+    lastResult: null,
+  };
 }
 
 export async function action({ request }: Route.ActionArgs) {
   await requireUser(request);
+  const fd = await request.formData();
+  const submission = parseWithZod(fd as unknown as FormData, { schema: settingsFormSchema });
 
-  const formData = await request.formData();
-  const action = formData.get("action")?.toString() as ActionType | null;
-
-  switch (action) {
-    case ActionType.Reload: {
-      await reloadConfig();
-      return { action, success: true };
-    }
-    case ActionType.Save: {
-      const config = JSON.parse(formData.get("config") as string);
-      await saveConfig(config);
-      return { action, success: true };
-    }
-    default:
-      return { action, success: false };
+  if (submission.status !== "success") {
+    return submission.reply();
   }
+
+  for (const [id, value] of collectSubmission(SETTINGS, submission.value)) {
+    // Secrets are write-only in the UI: a blank field means "keep the stored
+    // value", so skip it rather than overwriting the secret with nothing.
+    if (getDef(id).kind === "secret" && (value === undefined || value === "")) continue;
+    await setSetting(id, value);
+  }
+
+  return submission.reply();
 }
 
 export async function clientAction({ serverAction }: Route.ClientActionArgs) {
   const result = await serverAction();
-
-  if (result.action === ActionType.Reload) {
-    if (result.success) {
-      toast.success("Config reloaded successfully.");
-    } else {
-      toast.error("Failed to reload config.");
-    }
-  } else if (result.action === ActionType.Save) {
-    if (result.success) {
-      toast.success("Config saved and reloaded successfully.");
-    } else {
-      toast.error("Failed to save and reload config.");
-    }
+  if (result && "status" in result && result.status === "success") {
+    toast.success("Settings saved.");
+  } else if (result && "status" in result && result.status !== "success") {
+    toast.error("Please fix the errors below.");
   }
-
   return result;
 }
 
 export default function Settings() {
-  const config = useLoaderData<typeof loader>();
+  const { values, lastResult } = useLoaderData<typeof loader>();
   const navigation = useNavigation();
-  const [showConfig, setShowConfig] = useState(false);
   const isPending = navigation.state === "submitting";
-  const activeAction = isPending ? navigation.formData?.get("action")?.toString() : null;
+
+  const [form, fields] = useForm<SettingsFormShape>({
+    lastResult,
+    defaultValue: buildDefaultValue(SETTINGS, values) as DefaultValue<SettingsFormShape>,
+    onValidate: ({ formData }) =>
+      parseWithZod(formData, { schema: settingsFormSchema }) as Submission<SettingsFormShape>,
+  });
 
   return (
     <PageContainer>
-      <Form method="post" className="flex flex-col gap-4">
-        <div className="flex flex-col gap-4 md:flex-row md:items-center">
+      <Form method="post" {...getFormProps(form)} className="flex flex-col gap-6">
+        <div className="flex items-center gap-4">
           <h1 className="font-heading text-2xl font-semibold flex-1">Settings</h1>
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" onClick={() => setShowConfig(!showConfig)}>
-              {showConfig ? <IconEyeOff /> : <IconEye />}
-              {showConfig ? "Hide config" : "Show config"}
-            </Button>
-            <Button
-              type="submit"
-              variant="outline"
-              name="action"
-              value={ActionType.Reload}
-              disabled={isPending}
-            >
-              {activeAction === ActionType.Reload ? (
-                <IconLoader2 className="animate-spin" />
-              ) : (
-                <IconReload />
-              )}
-              Reload config
-            </Button>
-            <Button type="submit" name="action" value={ActionType.Save} disabled={isPending}>
-              {activeAction === ActionType.Save ? (
-                <IconLoader2 className="animate-spin" />
-              ) : (
-                <IconDeviceFloppy />
-              )}
-              Save and reload
-            </Button>
-          </div>
+          <Button type="submit" disabled={isPending}>
+            {isPending ? <IconLoader2 className="animate-spin" /> : <IconDeviceFloppy />}
+            Save
+          </Button>
         </div>
 
-        <Textarea
-          key={JSON.stringify(config)}
-          id="config"
-          name="config"
-          defaultValue={JSON.stringify(config, null, 2)}
-          className="font-mono h-[70vh]"
-          style={showConfig ? undefined : { filter: "blur(0.5rem)" }}
+        <SettingsFields
+          tree={SETTINGS}
+          fields={fields as unknown as Record<string, FieldMetadata<Record<string, unknown>>>}
+          values={values}
+          showSetupBadge
         />
       </Form>
     </PageContainer>
